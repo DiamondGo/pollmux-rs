@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
+use pollmux::protocol::{FRAME_DATA, FRAME_END, Frame, encode_frame};
 use pollmux::server::{
     Application, ConnectRequest, DisconnectReason, PollMode, Server, ServerConfig, ServerSession, SessionHandle,
     StatusError,
@@ -362,4 +363,33 @@ fn config_check() {
         assert!(c.check().is_err(), "{c:?}");
     }
     assert!(stream_config().check().is_ok());
+}
+
+/// A send-stream leg answered at its End frame must leave the connection
+/// reusable even though the body's last chunk arrives after the response.
+#[tokio::test]
+async fn send_stream_end_keeps_connection_alive() {
+    let (_server, url) = serve(stream_config(), App::default()).await;
+    let id = connect_raw(&url).await;
+    let mut s = tokio::net::TcpStream::connect(url.trim_start_matches("http://")).await.unwrap();
+    let chunk = |b: &[u8]| [format!("{:x}\r\n", b.len()).into_bytes(), b.to_vec(), b"\r\n".to_vec()].concat();
+    let data = encode_frame(&Frame::new(FRAME_DATA, b"x".to_vec()));
+    let end = encode_frame(&Frame::new(FRAME_END, Vec::new()));
+    for _ in 0..2 {
+        let head = format!(
+            "POST /tunnel/{id}/poll HTTP/1.1\r\nHost: x\r\nX-Send-Stream: true\r\nTransfer-Encoding: chunked\r\n\r\n"
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        s.write_all(&chunk(&[data.clone(), end.clone()].concat())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        s.write_all(b"0\r\n\r\n").await.unwrap();
+        let mut resp = Vec::new();
+        while !resp.windows(4).any(|w| w == b"\r\n\r\n") {
+            let mut buf = [0u8; 1024];
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.unwrap().unwrap();
+            assert!(n > 0, "connection closed after {:?}", String::from_utf8_lossy(&resp));
+            resp.extend_from_slice(&buf[..n]);
+        }
+        assert!(resp.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&resp));
+    }
 }

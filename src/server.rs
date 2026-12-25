@@ -76,6 +76,8 @@ pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 pub const DEFAULT_STREAM_MAX_DURATION: Duration = Duration::from_secs(45);
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(2);
 const STREAM_READ_GRACE: Duration = Duration::from_secs(10);
+const DRAIN_LIMIT: usize = 64 << 10;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_CONNECT_BODY: usize = 64 << 10;
 const IO_BUFFER: usize = 256 << 10;
 
@@ -591,6 +593,22 @@ fn header_is_true(headers: &HeaderMap, name: &str) -> bool {
     headers.get(name).is_some_and(|v| v == "true")
 }
 
+/// Reads what is left of a request body, within bounds: hyper closes a
+/// connection whose request body was not read to its end, and a client
+/// reusing it would fail its next request.
+async fn drain(mut data: axum::body::BodyDataStream) {
+    let read = async {
+        let mut left = DRAIN_LIMIT;
+        while let Some(Ok(c)) = data.next().await {
+            if c.len() >= left {
+                return;
+            }
+            left -= c.len();
+        }
+    };
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, read).await;
+}
+
 /// Holds a poll attached to its session; reports a poll that never
 /// delivered its response.
 struct PollGuard<A: Application> {
@@ -927,7 +945,10 @@ impl<A: Application> Server<A> {
                         }
                     }
                     FRAME_HEARTBEAT => {}
-                    FRAME_END => return StatusCode::OK.into_response(),
+                    FRAME_END => {
+                        drain(data).await;
+                        return StatusCode::OK.into_response();
+                    }
                     other => return error(400, format!("unexpected frame type {other:#x} on send-stream")),
                 }
             }
