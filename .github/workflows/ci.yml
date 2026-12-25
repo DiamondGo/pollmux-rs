@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: ["1.88", stable]
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/sync-spec.sh --check
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: clippy, rustfmt
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - uses: actions/checkout@v4
+        with:
+          repository: DiamondGo/pollmux
+          # The reference server this implementation is tested against.
+          ref: spec-v1
+          path: pollmux
+      - run: cargo fmt --check
+        if: matrix.rust == 'stable'
+      - run: cargo clippy --all-targets -- -D warnings
+        if: matrix.rust == 'stable'
+      - run: cargo test
+        env:
+          POLLMUX_SRC: ${{ github.workspace }}/pollmux
