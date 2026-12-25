@@ -4,6 +4,7 @@
 //! - [`yamux`]: a yamux session compatible with the Go reference, per the
 //!   spec's YAMUX_PROFILE.md, over any tokio byte stream.
 //! - [`protocol`]: frames, connect responses and other wire definitions.
+//! - `server` (feature `server`): a pollmux server on axum (levels L0–L2).
 //!
 //! ```no_run
 //! use pollmux::Connector;
@@ -27,6 +28,8 @@
 
 pub mod client;
 pub mod protocol;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod yamux;
 
 pub use client::{Conn, ConnStatus, Connector, Ended};

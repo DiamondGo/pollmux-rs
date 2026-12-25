@@ -1,31 +1,29 @@
 # pollmux-rs
 
 Rust implementation of the [pollmux wire protocol](https://github.com/DiamondGo/pollmux-spec):
-a tokio client for a reliable byte stream over HTTP, and a yamux session
-compatible with the Go reference implementation,
+a tokio client and server for a reliable byte stream over HTTP, and a
+yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
 Status: in development; pre-release.
 
 ## Conformance
 
-| Level ([PROTOCOL.md §18](https://github.com/DiamondGo/pollmux-spec/blob/main/PROTOCOL.md#18-conformance-levels)) | |
-|---|---|
-| L0: connect, batch upload and download, DELETE | yes |
-| L1: streamed download | yes (`prefer_stream(true)`) |
-| L2: streamed upload and probe | no |
-| L3: WebSocket | no |
-| L4: resumable sessions | no |
+| Level ([PROTOCOL.md §18](https://github.com/DiamondGo/pollmux-spec/blob/main/PROTOCOL.md#18-conformance-levels)) | Client | Server |
+|---|---|---|
+| L0: connect, batch upload and download, DELETE | yes | yes |
+| L1: streamed download | yes (`prefer_stream(true)`) | yes (`PollMode::Stream`) |
+| L2: streamed upload and probe | no | yes (`PollMode::Stream`) |
+| L3: WebSocket | no | no |
+| L4: resumable sessions | no | no |
 
-Levels not implemented are simply not requested, and every pollmux server
-falls back to them, so this client works with any server, including one
-configured for stream, WebSocket or resume.
+Levels not implemented are simply not requested (client) or not offered
+(server), and every peer falls back, so both ends work with any other
+implementation, including a server configured for WebSocket or resume.
 
 yamux: both opening and accepting streams, per
 [YAMUX_PROFILE.md](https://github.com/DiamondGo/pollmux-spec/blob/main/YAMUX_PROFILE.md).
 The implementation never sends Pings and uses the fixed 256 KiB window.
-
-There is no server.
 
 ## Usage
 
@@ -73,6 +71,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   reason other than this side closing it. Callers that reconnect should back
   off in that case ([PROTOCOL.md §19](https://github.com/DiamondGo/pollmux-spec/blob/main/PROTOCOL.md#19-non-wire-recommended-client-behaviour)).
 
+### Server
+
+The `server` feature adds `pollmux::server`, on [axum](https://docs.rs/axum)
+(see the module documentation for a complete example):
+
+```rust
+let server = Server::new(ServerConfig { poll_mode: PollMode::Stream, ..Default::default() }, MyApp)?;
+let _sweeper = server.spawn_sweeper();
+axum::serve(listener, server.router("/tunnel")).await?;
+```
+
+`MyApp` implements `Application`: `on_connect` takes each new
+`ServerSession`, a tokio `AsyncRead + AsyncWrite` that yamux runs on like a
+`Conn`; `authenticate`, `on_poll`, `on_poll_dropped` and `on_disconnect` are
+optional. `Server::close_session` and `close_if_idle` end sessions from the
+application. A poll whose connection drops is cancelled without losing the
+downstream bytes it was waiting for.
+
+The `pollmux-testserver` binary (`cargo run --features server --bin
+pollmux-testserver`) packages the server for black-box tests with the Go
+reference's `pollmux-testserver` flags.
+
 ## Specification and tests
 
 [spec/SPEC_VERSION](spec/SPEC_VERSION) pins the pollmux-spec revision this
@@ -80,8 +100,13 @@ implements; [spec/vectors/](spec/vectors/) is a copy of its vectors,
 refreshed with `scripts/sync-spec.sh` (CI checks it is current).
 
 ```sh
-cargo test                                   # vectors, yamux scenarios, mock-server tests
-POLLMUX_SRC=../pollmux cargo test            # plus interop with the Go server
+cargo test --features server                 # vectors, yamux, mock-server and server tests
+POLLMUX_SRC=../pollmux cargo test --features server   # plus interop with the Go server
+
+# the Go conformance suite and Go client against this server
+cargo build --features server --bin pollmux-testserver
+cd ../pollmux && POLLMUX_CONFORMANCE_SERVER=$OLDPWD/target/debug/pollmux-testserver \
+    go test -run 'Conformance|External' .
 ```
 
 The interop tests run the Go reference server, `pollmux-testserver`, built

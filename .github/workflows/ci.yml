@@ -31,6 +31,14 @@ jobs:
         if: matrix.rust == 'stable'
       - run: cargo clippy --all-targets -- -D warnings
         if: matrix.rust == 'stable'
-      - run: cargo test
+      - run: cargo clippy --all-targets --features server -- -D warnings
+        if: matrix.rust == 'stable'
+      - run: cargo test --features server
         env:
           POLLMUX_SRC: ${{ github.workspace }}/pollmux
+      - run: cargo build --features server --bin pollmux-testserver
+      - name: Go conformance suite and Go client against this server
+        working-directory: pollmux
+        run: go test -count=1 -v -run 'Conformance|External' .
+        env:
+          POLLMUX_CONFORMANCE_SERVER: ${{ github.workspace }}/target/debug/pollmux-testserver
