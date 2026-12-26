@@ -25,7 +25,7 @@ jobs:
         with:
           repository: DiamondGo/pollmux
           # The reference server this implementation is tested against.
-          ref: spec-v1
+          ref: v0.2.4
           path: pollmux
       - run: cargo fmt --check
         if: matrix.rust == 'stable'
