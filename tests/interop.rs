@@ -6,9 +6,10 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use pollmux::UploadPreference::{self, Auto, Batch, Stream};
 use pollmux::yamux::Session;
 use pollmux::{Conn, Connector, Ended, Error};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -104,11 +105,16 @@ async fn raw_echo() {
     else {
         return;
     };
-    for stream in [false, true] {
+    for (stream, upload) in [(false, Batch), (true, Batch), (false, Stream), (true, Stream), (true, Auto)] {
         with_timeout(async {
-            let mut conn = Connector::new(&srv.url).prefer_stream(stream).connect().await.unwrap();
+            let mut conn = Connector::new(&srv.url)
+                .prefer_stream(stream)
+                .upload_stream_preference(upload)
+                .connect()
+                .await
+                .unwrap();
             assert_eq!(conn.response().poll_mode, if stream { "stream" } else { "batch" });
-            assert_eq!(conn.response().upload_stream_mode, "");
+            assert_eq!(conn.upload_streamed(), upload != Batch, "{stream} {upload:?}");
             echo_check(&mut conn, 1 << 20, 10000).await;
             conn.close().await;
             assert_eq!(conn.status().ended(), Some(Ended::Closed));
@@ -253,14 +259,15 @@ async fn idle_polls_and_leg_rollover() {
     }
 }
 
-/// A server offering more than L1 negotiates down to what was asked for.
+/// A server offering more than was asked for negotiates down to what was asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn extra_capabilities_are_declined() {
     let Some(srv) = Server::start(&["-mode", "yamux-echo", "-poll-mode", "stream", "-websocket", "-resume"]) else {
         return;
     };
     with_timeout(async {
-        let conn = Connector::new(&srv.url).prefer_stream(true).connect().await.unwrap();
+        let conn =
+            Connector::new(&srv.url).prefer_stream(true).upload_stream_preference(Batch).connect().await.unwrap();
         let r = conn.response();
         assert_eq!((r.poll_mode.as_str(), r.upload_stream_mode.as_str(), r.transport.as_str()), ("stream", "", ""));
         assert!(!r.resumable);
@@ -291,4 +298,184 @@ async fn dropped_conn_deletes_session() {
         panic!("session still alive after drop");
     })
     .await;
+}
+
+const RESUME_ARGS: &[&str] = &[
+    "-poll-mode",
+    "stream",
+    "-websocket",
+    "-resume",
+    "-poll-timeout",
+    "500ms",
+    "-session-timeout",
+    "1s",
+    "-heartbeat",
+    "200ms",
+    "-stream-max-duration",
+    "2s",
+    "-resume-grace",
+    "3s",
+    "-poll-buffer",
+    "65536",
+    "-max-send",
+    "262144",
+];
+
+/// (name, prefer_stream, upload preference, websocket, resume)
+const RESUMABLE_TRANSPORTS: &[(&str, bool, UploadPreference, bool, bool)] = &[
+    ("websocket", false, Auto, true, false),
+    ("websocket_resume", false, Auto, true, true),
+    ("stream_both_resume", true, Stream, false, true),
+    ("stream_probed_resume", true, Auto, false, true),
+    ("batch_resume", false, Batch, false, true),
+    ("stream_download_resume", true, Batch, false, true),
+    ("stream_upload_resume", false, Stream, false, true),
+];
+
+fn resume_server(extra: &[&str]) -> Option<Server> {
+    let args: Vec<&str> = extra.iter().chain(RESUME_ARGS).copied().collect();
+    Server::start(&args)
+}
+
+fn resume_connector(url: &str, t: &(&str, bool, UploadPreference, bool, bool)) -> Connector {
+    Connector::new(url)
+        .poll_grace(Duration::from_millis(300))
+        .send_timeout(Duration::from_secs(1))
+        .dial_timeout(Duration::from_secs(1))
+        .prefer_stream(t.1)
+        .upload_stream_preference(t.2)
+        .prefer_websocket(t.3)
+        .prefer_resume(t.4)
+}
+
+fn check_negotiated(conn: &Conn, t: &(&str, bool, UploadPreference, bool, bool)) {
+    let r = conn.response();
+    assert_eq!(r.transport == "websocket", t.3, "{}: transport {:?}", t.0, r.transport);
+    assert_eq!(conn.resumable(), t.4, "{}: resumable", t.0);
+    if !t.3 {
+        assert_eq!(r.stream_download(), t.1, "{}: download", t.0);
+        assert_eq!(conn.upload_streamed(), t.2 != Batch, "{}: upload", t.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resumable_raw_echo() {
+    let Some(srv) = resume_server(&["-mode", "raw"]) else {
+        return;
+    };
+    for t in RESUMABLE_TRANSPORTS {
+        with_timeout(async {
+            let mut conn = resume_connector(&srv.url, t).connect().await.unwrap();
+            check_negotiated(&conn, t);
+            echo_check(&mut conn, 1 << 20, 10000).await;
+            conn.close().await;
+            assert_eq!(conn.status().ended(), Some(Ended::Closed), "{}", t.0);
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_close_ends_resumable_conn() {
+    let Some(srv) = resume_server(&["-mode", "raw", "-close-on", "<<bye>>"]) else {
+        return;
+    };
+    for t in RESUMABLE_TRANSPORTS {
+        with_timeout(async {
+            let mut conn = resume_connector(&srv.url, t).connect().await.unwrap();
+            echo_check(&mut conn, 1000, 1000).await;
+            conn.write_all(b"<<bye>>").await.unwrap();
+            let ended = timeout(Duration::from_secs(15), conn.status().wait()).await;
+            assert_eq!(ended.unwrap_or_else(|_| panic!("{}: still open", t.0)), Ended::Failed);
+        })
+        .await;
+    }
+}
+
+/// Relays TCP to the server and can drop every relayed connection at once,
+/// as a CDN's connection-age cutoff does.
+struct KillProxy {
+    url: String,
+    conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl KillProxy {
+    async fn start(backend: &str) -> KillProxy {
+        let backend = backend.trim_start_matches("http://").to_string();
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", ln.local_addr().unwrap());
+        let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+        let c = conns.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((mut front, _)) = ln.accept().await {
+                let backend = backend.clone();
+                let task = tokio::spawn(async move {
+                    if let Ok(mut back) = tokio::net::TcpStream::connect(&backend).await {
+                        let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+                    }
+                });
+                c.lock().unwrap().push(task.abort_handle());
+            }
+        });
+        KillProxy { url, conns, accept }
+    }
+
+    fn kill_all(&self) {
+        for t in self.conns.lock().unwrap().drain(..) {
+            t.abort();
+        }
+    }
+}
+
+impl Drop for KillProxy {
+    fn drop(&mut self) {
+        self.accept.abort();
+        self.kill_all();
+    }
+}
+
+/// The transport is killed repeatedly during a bulk yamux echo; a resumable
+/// session keeps every byte, its stream and its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_survives_kills() {
+    let Some(srv) = resume_server(&["-mode", "yamux-echo"]) else {
+        return;
+    };
+    for t in RESUMABLE_TRANSPORTS.iter().filter(|t| t.4) {
+        with_timeout(async {
+            let proxy = KillProxy::start(&srv.url).await;
+            let conn = resume_connector(&proxy.url, t).connect().await.unwrap();
+            let status = conn.status();
+            let sess = Session::client(conn);
+            let st = sess.open_stream().await.unwrap();
+            let (mut r, mut w) = tokio::io::split(st);
+            const CHUNK: usize = 32 << 10;
+            let want = data(7, 64 * CHUNK);
+            let n = want.len();
+            let reader = tokio::spawn(async move {
+                let mut got = vec![0; n];
+                r.read_exact(&mut got).await.map(|_| got)
+            });
+            let mut kills = 0;
+            for (i, chunk) in want.chunks(CHUNK).enumerate() {
+                w.write_all(chunk).await.unwrap_or_else(|e| panic!("{}: write {i}: {e}", t.0));
+                if i > 0 && i % 12 == 0 {
+                    proxy.kill_all();
+                    kills += 1;
+                }
+            }
+            let got = timeout(Duration::from_secs(60), reader)
+                .await
+                .unwrap_or_else(|_| panic!("{}: echo incomplete across {kills} kills", t.0))
+                .unwrap()
+                .unwrap();
+            assert!(got == want, "{}: echo differs after {kills} kills", t.0);
+            assert!(!status.transport_failed(), "{}: session lost", t.0);
+            assert_eq!(status.ended(), None, "{}", t.0);
+            yamux_echo_one(&sess, 1000).await;
+            sess.close().await;
+        })
+        .await;
+    }
 }

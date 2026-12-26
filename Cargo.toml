@@ -1,6 +1,6 @@
 [package]
 name = "pollmux"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Rust implementation of the pollmux wire protocol: a reliable byte stream over HTTP, and yamux"
@@ -10,14 +10,16 @@ publish = false
 
 [features]
 # The pollmux server (axum) and the pollmux-testserver binary.
-server = ["dep:axum", "dep:futures-util", "dep:getrandom", "tokio/rt-multi-thread", "tokio/signal"]
+server = ["dep:axum", "dep:getrandom", "tokio/rt-multi-thread", "tokio/signal"]
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
-futures-util = { version = "0.3", default-features = false, optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = { version = "0.3", optional = true }
 log = "0.4.35"
-reqwest = "0.13.5"
+reqwest = { version = "0.13.5", features = ["stream"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+bytes = "1"
 serde_json = "1.0.157"
 thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["rt", "net", "io-util", "sync", "time", "macros"] }

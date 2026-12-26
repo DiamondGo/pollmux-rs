@@ -10,7 +10,6 @@
 //! - yamux-open: run a yamux client session, open one stream, write
 //!   -greeting on it, then echo it.
 //!
-//! -websocket and -resume are refused: this server offers neither.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -84,7 +83,8 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 
 const USAGE: &str = "usage: pollmux-testserver [-listen addr] [-prefix /tunnel] [-mode raw|yamux-echo|yamux-open]
   [-greeting text] [-close-on marker] [-poll-mode batch|stream] [-token t] [-poll-timeout d]
-  [-session-timeout d] [-poll-buffer n] [-max-send n] [-heartbeat d] [-stream-max-duration d] [-v]";
+  [-session-timeout d] [-poll-buffer n] [-max-send n] [-heartbeat d] [-stream-max-duration d]
+  [-websocket] [-resume] [-resume-grace d] [-v]";
 
 fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
@@ -111,8 +111,8 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             let on = inline.as_deref().map(parse_bool).transpose()?.unwrap_or(true);
             match name {
                 "v" => a.verbose = on,
-                _ if on => return Err(format!("-{name}: not offered by this server")),
-                _ => {}
+                "websocket" => a.config.enable_websocket = on,
+                _ => a.config.enable_resume = on,
             }
             continue;
         }
@@ -152,7 +152,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         "session-timeout" => cfg.session_timeout = d,
                         "heartbeat" => cfg.heartbeat_interval = d,
                         "stream-max-duration" => cfg.stream_max_duration = d,
-                        _ => {}
+                        _ => cfg.resume_grace = d,
                     }
                 }
             }
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(a.config.poll_mode, PollMode::Stream);
         assert_eq!(a.config.heartbeat_interval, Duration::from_millis(200));
         assert_eq!(a.config.max_send_bytes, 100);
-        assert!(args(&["-websocket"]).is_err());
+        assert!(args(&["-websocket"]).unwrap().config.enable_websocket);
         assert!(args(&["-resume=false"]).is_ok());
         assert!(args(&["-nope", "x"]).is_err());
         assert!(args(&["-listen"]).is_err());
