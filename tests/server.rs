@@ -411,11 +411,24 @@ async fn status_with_late_body(url: &str, path: &str, headers: &str, body: &[u8]
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut buf = vec![0u8; 512];
-    match s.read(&mut buf).await {
-        Ok(n) if n > 0 => String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string(),
-        Ok(_) => "closed".into(),
-        Err(e) => format!("read failed: {e}"),
+    let mut resp = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        if let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&resp[..end]).into_owned();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                .map_or(0, |v| v.parse().unwrap());
+            if resp.len() >= end + 4 + len {
+                return head.lines().next().unwrap_or_default().to_string();
+            }
+        }
+        match s.read(&mut buf).await {
+            Ok(0) => return format!("closed after {} bytes", resp.len()),
+            Ok(n) => resp.extend_from_slice(&buf[..n]),
+            Err(e) => return format!("read failed after {} bytes: {e}", resp.len()),
+        }
     }
 }
 

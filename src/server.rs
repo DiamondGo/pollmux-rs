@@ -800,12 +800,15 @@ pub async fn drain_unread_body(req: axum::extract::Request, next: axum::middlewa
             let mut n = 0;
             while let Some(Ok(c)) = rest.next().await {
                 n += c.len();
-                if n > UNREAD_BODY_DRAIN {
-                    break;
+                if n >= UNREAD_BODY_DRAIN {
+                    return false;
                 }
             }
+            true
         };
-        let _ = tokio::time::timeout(DRAIN_TIMEOUT, drain).await;
+        if !tokio::time::timeout(DRAIN_TIMEOUT, drain).await.unwrap_or(false) {
+            log::debug!("pollmux: gave up draining an unread request body; the connection closes with it unread");
+        }
     }
     resp
 }
