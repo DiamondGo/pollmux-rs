@@ -15,7 +15,8 @@ use tokio::time::Instant;
 /// coalesce window would otherwise run up to a millisecond long. When yamux
 /// flow control keeps the pipe from ever filling, every response waits out
 /// the whole window, and that extra millisecond costs a third of the
-/// throughput at the default 2ms.
+/// throughput at the default 2ms. Windows of a millisecond or less keep
+/// their length, which the round-up turns into about one tick.
 const TIMER_SLACK: Duration = Duration::from_millis(1);
 
 /// What [`Pipe::wait_available`] found.
@@ -161,7 +162,7 @@ impl Pipe {
                 return Wait::Timeout;
             }
         }
-        let window = coalesce.saturating_sub(TIMER_SLACK);
+        let window = if coalesce > TIMER_SLACK { coalesce - TIMER_SLACK } else { coalesce };
         self.wait_until(Some(Instant::now() + window), |s| s.buf.len() >= n || s.closed || s.intr).await;
         Wait::Ready
     }
