@@ -1,6 +1,6 @@
 [package]
 name = "pollmux"
-version = "0.1.0-dev.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Rust implementation of the pollmux wire protocol: a reliable byte stream over HTTP, and yamux"
