@@ -35,7 +35,11 @@
 //! let config = ServerConfig { poll_mode: PollMode::Stream, enable_websocket: true, enable_resume: true, ..ServerConfig::default() };
 //! let server = Server::new(config, Echo)?;
 //! let _sweeper = server.spawn_sweeper();
-//! let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+//! use axum::serve::ListenerExt;
+//! // axum::serve leaves Nagle on, which stalls small WebSocket frames.
+//! let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?.tap_io(|tcp| {
+//!     let _ = tcp.set_nodelay(true);
+//! });
 //! axum::serve(listener, server.router("/tunnel")).await?;
 //! # Ok(())
 //! # }

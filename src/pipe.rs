@@ -11,6 +11,14 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+/// Tokio timers tick in whole milliseconds and round deadlines up, so a
+/// coalesce window would otherwise run up to a millisecond long. When yamux
+/// flow control keeps the pipe from ever filling, every response waits out
+/// the whole window, and that extra millisecond costs a third of the
+/// throughput at the default 2ms. Windows of a millisecond or less keep
+/// their length, which the round-up turns into about one tick.
+const TIMER_SLACK: Duration = Duration::from_millis(1);
+
 /// What [`Pipe::wait_available`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wait {
@@ -154,7 +162,8 @@ impl Pipe {
                 return Wait::Timeout;
             }
         }
-        self.wait_until(Some(Instant::now() + coalesce), |s| s.buf.len() >= n || s.closed || s.intr).await;
+        let window = if coalesce > TIMER_SLACK { coalesce - TIMER_SLACK } else { coalesce };
+        self.wait_until(Some(Instant::now() + window), |s| s.buf.len() >= n || s.closed || s.intr).await;
         Wait::Ready
     }
 

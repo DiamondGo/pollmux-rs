@@ -5,7 +5,7 @@ a tokio client and server for a reliable byte stream over HTTP, and a
 yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
-Status: 0.2.1, implementing every conformance level; the API may still change before 1.0.
+Status: 0.2.2, implementing every conformance level; the API may still change before 1.0.
 
 ## Conformance
 
@@ -32,7 +32,7 @@ Requires Rust 1.88 or later and a tokio runtime.
 
 ```toml
 [dependencies]
-pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.2.1" }
+pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.2.2" }
 ```
 
 ```rust
@@ -84,6 +84,10 @@ let server = Server::new(ServerConfig { poll_mode: PollMode::Stream, ..Default::
 let _sweeper = server.spawn_sweeper();
 axum::serve(listener, server.router("/tunnel")).await?;
 ```
+
+`axum::serve` leaves Nagle's algorithm on. With WebSocket enabled, set
+`TCP_NODELAY` through `axum::serve::ListenerExt::tap_io`; otherwise small
+frames wait on delayed ACKs and throughput drops roughly tenfold.
 
 `MyApp` implements `Application`: `on_connect` takes each new
 `ServerSession`, a tokio `AsyncRead + AsyncWrite` that yamux runs on like a
