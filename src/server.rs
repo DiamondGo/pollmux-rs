@@ -51,7 +51,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, BodyDataStream, Bytes, HttpBody};
 use axum::extract::Path;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -61,7 +61,7 @@ use axum::routing::{delete, get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -91,6 +91,9 @@ const STREAM_READ_GRACE: Duration = Duration::from_secs(10);
 const BATCH_POLL_GAP_ALLOWANCE: Duration = Duration::from_secs(10);
 const DRAIN_LIMIT: usize = 64 << 10;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Request body bytes left unread by a handler that are read and dropped
+/// before its response goes out, as Go's net/http does.
+const UNREAD_BODY_DRAIN: usize = 256 << 10;
 const MAX_CONNECT_BODY: usize = 64 << 10;
 const IO_BUFFER: usize = 256 << 10;
 
@@ -747,6 +750,69 @@ async fn drain(mut data: axum::body::BodyDataStream) {
     let _ = tokio::time::timeout(DRAIN_TIMEOUT, read).await;
 }
 
+/// A request body that hands itself back if dropped before its end.
+struct TrackedBody {
+    inner: Option<BodyDataStream>,
+    done: bool,
+    back: Option<oneshot::Sender<BodyDataStream>>,
+}
+
+impl futures_util::Stream for TrackedBody {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Some(inner) = self.inner.as_mut() else { return Poll::Ready(None) };
+        let next = Pin::new(inner).poll_next(cx);
+        if let Poll::Ready(None) = next {
+            self.done = true;
+        }
+        next
+    }
+}
+
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        if !self.done
+            && let (Some(inner), Some(back)) = (self.inner.take(), self.back.take())
+        {
+            let _ = back.send(inner);
+        }
+    }
+}
+
+/// Middleware that reads and drops what a handler left of the request body
+/// (up to 256 KiB, for at most 1 s) before its response goes out. Without
+/// it the connection closes under the response while the client is still
+/// sending, and a client that writes its whole body before reading (a
+/// proxy streaming requests, say) gets a reset instead of the answer.
+/// [`Server::router`] applies it; layer it outside other middleware that
+/// answers early too.
+pub async fn drain_unread_body(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if req.body().is_end_stream() {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let (back, mut returned) = oneshot::channel();
+    let tracked = TrackedBody { inner: Some(body.into_data_stream()), done: false, back: Some(back) };
+    let resp = next.run(axum::extract::Request::from_parts(parts, Body::from_stream(tracked))).await;
+    if let Ok(mut rest) = returned.try_recv() {
+        let drain = async {
+            let mut n = 0;
+            while let Some(Ok(c)) = rest.next().await {
+                n += c.len();
+                if n >= UNREAD_BODY_DRAIN {
+                    return false;
+                }
+            }
+            true
+        };
+        if !tokio::time::timeout(DRAIN_TIMEOUT, drain).await.unwrap_or(false) {
+            log::debug!("pollmux: gave up draining an unread request body; the connection closes with it unread");
+        }
+    }
+    resp
+}
+
 /// Whether a body of unknown length carries no bytes.
 async fn body_is_empty(headers: &HeaderMap, body: Body) -> bool {
     if headers.get(header::CONTENT_LENGTH).is_some_and(|v| v == "0") {
@@ -877,6 +943,7 @@ impl<A: Application> Server<A> {
                 post(move |Path(id): Path<String>, body: Body| async move { r.resume(&id, body).await }),
             )
             .route(&format!("{p}/{{id}}"), delete(move |Path(id): Path<String>| async move { d.delete(&id) }))
+            .layer(axum::middleware::from_fn(drain_unread_body))
     }
 
     /// Runs the sweeper (§15.2) until the guard is dropped.

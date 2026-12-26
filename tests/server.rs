@@ -393,3 +393,58 @@ async fn send_stream_end_keeps_connection_alive() {
         assert!(resp.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&resp));
     }
 }
+
+/// The status of a request whose chunked body is sent 200 ms after its
+/// headers, read only once the whole body is written, as a proxy that
+/// streams requests (httpx/h11) does.
+async fn status_with_late_body(url: &str, path: &str, headers: &str, body: &[u8]) -> String {
+    let mut s = tokio::net::TcpStream::connect(url.trim_start_matches("http://")).await.unwrap();
+    let head = format!("POST {path} HTTP/1.1\r\nHost: x\r\n{headers}Transfer-Encoding: chunked\r\n\r\n");
+    s.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut chunk = format!("{:x}\r\n", body.len()).into_bytes();
+    chunk.extend_from_slice(body);
+    chunk.extend_from_slice(b"\r\n");
+    for part in [&chunk[..], b"0\r\n\r\n"] {
+        if let Err(e) = s.write_all(part).await {
+            return format!("write failed: {e}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut resp = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        if let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&resp[..end]).into_owned();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                .map_or(0, |v| v.parse().unwrap());
+            if resp.len() >= end + 4 + len {
+                return head.lines().next().unwrap_or_default().to_string();
+            }
+        }
+        match s.read(&mut buf).await {
+            Ok(0) => return format!("closed after {} bytes", resp.len()),
+            Ok(n) => resp.extend_from_slice(&buf[..n]),
+            Err(e) => return format!("read failed after {} bytes: {e}", resp.len()),
+        }
+    }
+}
+
+/// An answer given before the request body arrived still reaches the
+/// client: the unread body is drained rather than the connection reset
+/// under the response.
+#[tokio::test(flavor = "multi_thread")]
+async fn early_answers_survive_a_late_body() {
+    let (_server, url) = serve(ServerConfig { enable_resume: true, ..stream_config() }, App::default()).await;
+    let unknown = "0123456789abcdef0123456789abcdef";
+    let resume = br#"{"protocol_version":1,"recv_offset":0}"#;
+    for _ in 0..3 {
+        let st = status_with_late_body(&url, &format!("/tunnel/{unknown}/resume"), "", resume).await;
+        assert_eq!(st, "HTTP/1.1 404 Not Found");
+        let st =
+            status_with_late_body(&url, &format!("/tunnel/{unknown}/poll"), "X-Send-Only: true\r\n", b"data").await;
+        assert_eq!(st, "HTTP/1.1 404 Not Found");
+    }
+}
