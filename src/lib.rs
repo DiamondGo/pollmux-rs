@@ -1,10 +1,11 @@
 //! Rust implementation of the [pollmux wire protocol](https://github.com/DiamondGo/pollmux-spec).
 //!
-//! - [`client`]: a reliable byte stream over HTTP (conformance levels L0, L1).
+//! - [`client`]: a reliable byte stream over HTTP (conformance levels L0–L4:
+//!   streamed download and upload, WebSocket, resumable sessions).
 //! - [`yamux`]: a yamux session compatible with the Go reference, per the
 //!   spec's YAMUX_PROFILE.md, over any tokio byte stream.
 //! - [`protocol`]: frames, connect responses and other wire definitions.
-//! - `server` (feature `server`): a pollmux server on axum (levels L0–L2).
+//! - `server` (feature `server`): a pollmux server on axum (levels L0–L4).
 //!
 //! ```no_run
 //! use pollmux::Connector;
@@ -27,12 +28,14 @@
 //! ```
 
 pub mod client;
+mod pipe;
 pub mod protocol;
+mod reliable;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod yamux;
 
-pub use client::{Conn, ConnStatus, Connector, Ended};
+pub use client::{Conn, ConnStatus, Connector, Ended, UploadPreference};
 
 /// Errors of the pollmux client and the wire codecs.
 #[derive(Debug, thiserror::Error)]

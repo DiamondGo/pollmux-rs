@@ -5,7 +5,7 @@ a tokio client and server for a reliable byte stream over HTTP, and a
 yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
-Status: 0.1.0, the first release; the API may still change before 1.0.
+Status: 0.2.0, implementing every conformance level; the API may still change before 1.0.
 
 ## Conformance
 
@@ -13,13 +13,14 @@ Status: 0.1.0, the first release; the API may still change before 1.0.
 |---|---|---|
 | L0: connect, batch upload and download, DELETE | yes | yes |
 | L1: streamed download | yes (`prefer_stream(true)`) | yes (`PollMode::Stream`) |
-| L2: streamed upload and probe | no | yes (`PollMode::Stream`) |
-| L3: WebSocket | no | no |
-| L4: resumable sessions | no | no |
+| L2: streamed upload and probe | yes (`upload_stream_preference`, default auto: probe, then fall back) | yes (`PollMode::Stream`) |
+| L3: WebSocket | yes (`prefer_websocket(true)`) | yes (`enable_websocket`) |
+| L4: resumable sessions, including batch resume | yes (`prefer_resume(true)`) | yes (`enable_resume`, `resume_grace`) |
 
-Levels not implemented are simply not requested (client) or not offered
-(server), and every peer falls back, so both ends work with any other
-implementation, including a server configured for WebSocket or resume.
+The server decides each level (§6), and a peer that does not offer one
+falls back, so both ends work with any other implementation. A resumable
+client re-attaches after a dropped connection within the server's resume
+grace and replays unacknowledged bytes, keeping the session and its streams.
 
 yamux: both opening and accepting streams, per
 [YAMUX_PROFILE.md](https://github.com/DiamondGo/pollmux-spec/blob/main/YAMUX_PROFILE.md).
@@ -31,7 +32,7 @@ Requires Rust 1.88 or later and a tokio runtime.
 
 ```toml
 [dependencies]
-pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.1.0" }
+pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.2.0" }
 ```
 
 ```rust
@@ -44,6 +45,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connector::new("https://broker.example.com")
         .meta("role", "consumer")
         .prefer_stream(true)
+        .prefer_websocket(true)
+        .prefer_resume(true)
         .connect()
         .await?;
     let status = conn.status();             // keep a handle; the session owns conn

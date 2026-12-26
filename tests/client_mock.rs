@@ -171,7 +171,10 @@ async fn requests_and_gone_frame() {
     assert_eq!(connect.header("Authorization"), Some("Bearer tok"));
     assert_eq!(connect.header("Content-Type"), Some("application/json"));
     let body: Value = serde_json::from_slice(&connect.body).unwrap();
-    assert_eq!(body, json!({"protocol_version": 1, "meta": {"role": "consumer"}, "prefer_stream_mode": true}));
+    assert_eq!(
+        body,
+        json!({"protocol_version": 1, "meta": {"role": "consumer"}, "prefer_stream_mode": true, "prefer_stream_upload": true})
+    );
 
     let polls: Vec<&Req> = reqs.iter().filter(|r| r.path == "/pfx/s1/poll").collect();
     assert_eq!(polls.len(), 1, "no leg may follow Gone: {polls:?}");
