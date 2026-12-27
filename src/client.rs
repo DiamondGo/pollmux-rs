@@ -709,7 +709,8 @@ impl AsyncRead for Conn {
 
 impl AsyncWrite for Conn {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
-        if self.closing.is_some() || self.shared.closing.load(Ordering::SeqCst) {
+        if self.closing.is_some() || self.shared.closing.load(Ordering::SeqCst) || self.shared.ended.borrow().is_some()
+        {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "pollmux: connection closed")));
         }
         Pin::new(&mut self.io).poll_write(cx, data)

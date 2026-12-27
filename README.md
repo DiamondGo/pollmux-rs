@@ -5,7 +5,7 @@ a tokio client and server for a reliable byte stream over HTTP, and a
 yamux session compatible with the Go reference implementation,
 [pollmux](https://github.com/DiamondGo/pollmux).
 
-Status: 0.2.2, implementing every conformance level; the API may still change before 1.0.
+Status: 0.2.3, implementing every conformance level; the API may still change before 1.0.
 
 ## Conformance
 
@@ -32,7 +32,7 @@ Requires Rust 1.88 or later and a tokio runtime.
 
 ```toml
 [dependencies]
-pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.2.2" }
+pollmux = { git = "https://github.com/DiamondGo/pollmux-rs", tag = "v0.2.3" }
 ```
 
 ```rust
