@@ -113,7 +113,7 @@ POLLMUX_SRC=../pollmux cargo test --features server   # plus interop with the Go
 # the Go conformance suite and Go client against this server
 cargo build --features server --bin pollmux-testserver
 cd ../pollmux && POLLMUX_CONFORMANCE_SERVER=$OLDPWD/target/debug/pollmux-testserver \
-    go test -run 'Conformance|External' .
+    POLLMUX_CONFORMANCE_OFFERS=websocket,resume go test -run 'Conformance|External' .
 ```
 
 The interop tests run the Go reference server, `pollmux-testserver`, built
