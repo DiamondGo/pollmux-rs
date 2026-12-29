@@ -19,6 +19,10 @@ use tokio::time::Instant;
 /// their length, which the round-up turns into about one tick.
 const TIMER_SLACK: Duration = Duration::from_millis(1);
 
+/// Whoever sets a window shorter than this wants no waiting, but a timer
+/// would still take up to a millisecond or two, on every message.
+const MIN_COALESCE: Duration = Duration::from_micros(100);
+
 /// What [`Pipe::wait_available`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wait {
@@ -137,7 +141,8 @@ impl Pipe {
     }
 
     /// Waits up to `timeout` for the first byte, then up to `coalesce` for
-    /// more unless n bytes are already there. A pending interrupt wins over
+    /// more unless n bytes are already there; windows under
+    /// [`MIN_COALESCE`] count as none. A pending interrupt wins over
     /// buffered data; one arriving during the coalesce wait cuts it short
     /// and is reported by the next call.
     pub(crate) async fn wait_available(&self, n: usize, timeout: Duration, coalesce: Duration) -> Wait {
@@ -162,6 +167,9 @@ impl Pipe {
                 return Wait::Timeout;
             }
         }
+        if coalesce < MIN_COALESCE {
+            return Wait::Ready;
+        }
         let window = if coalesce > TIMER_SLACK { coalesce - TIMER_SLACK } else { coalesce };
         self.wait_until(Some(Instant::now() + window), |s| s.buf.len() >= n || s.closed || s.intr).await;
         Wait::Ready
@@ -181,6 +189,23 @@ impl Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn tiny_windows_do_not_wait() {
+        let p = Pipe::default();
+        p.write(b"abc");
+        let elapsed = async |coalesce| {
+            let start = Instant::now();
+            assert_eq!(p.wait_available(10, Duration::from_secs(1), coalesce).await, Wait::Ready);
+            start.elapsed()
+        };
+        for tiny in [Duration::ZERO, Duration::from_nanos(1), Duration::from_micros(99)] {
+            assert_eq!(elapsed(tiny).await, Duration::ZERO);
+        }
+        for window in [MIN_COALESCE, Duration::from_millis(1), Duration::from_millis(2)] {
+            assert!(elapsed(window).await >= Duration::from_micros(100), "{window:?}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn interrupt_and_coalesce() {
