@@ -245,6 +245,8 @@ impl Connector {
     }
 
     /// How long to wait for more bytes before sending an upload (§9.2).
+    /// Timers are only accurate to about a millisecond; under 0.1 ms there is
+    /// no wait at all, for the lowest latency at the price of more messages.
     pub fn coalesce_window(mut self, d: Duration) -> Self {
         self.coalesce_window = d;
         self
